@@ -1,0 +1,6 @@
+/dist/
+/bilidl
+/bilidl.exe
+*.part
+downloads/
+.bilidl-tmp/

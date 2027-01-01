@@ -1,0 +1,45 @@
+# 构建产物
+/bilidl/bilidl
+/bilidl/bilidl.exe
+/bilidl/dist/
+/bilidl-gui/bilidl-gui
+/bilidl-gui/bilidl-gui.exe
+/bilidl-gui/dist/
+/dist/
+*.exe
+
+# 运行数据与配置
+config.json
+downloads/
+.bilidl-tmp/
+gui-webview2-data/
+*.part
+bilidl-cookie-*.txt
+cookies*.txt
+cookies*.json
+
+# 测试与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# 编辑器 / IDE
+.idea/
+.vscode/
+*.swp
+# Android 本地构建产物与大文件依赖（由 scripts/ 与 CI 生成）
+/android/.native-build/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/libs/*.aar
+/android/libs/*.jar
+/android/app/libs/*.aar
+/android/app/libs/*.jar
+/android/app/src/main/jniLibs/**/libffmpeg.so
+
+# 发布签名（不要提交到公开仓库）
+/android/keystore/
+/android/keystore.properties

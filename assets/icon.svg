@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <title>bili-dl</title>
+  <defs>
+    <linearGradient id="brand-logo-grad" x1="20" y1="12" x2="172" y2="184" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f27a9d"/>
+      <stop offset="1" stop-color="#fe8fb1"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="7" width="178" height="178" rx="42" fill="url(#brand-logo-grad)"/>
+  <circle cx="96" cy="88" r="47.5" fill="#fff"/>
+  <path d="M83 67.5 127 88 83 108.5Z" fill="#fb7299"/>
+  <path d="M96 134 111 156H81Z" fill="#fff"/>
+  <rect x="47" y="155.5" width="98" height="8.5" rx="4.25" fill="#fff"/>
+</svg>

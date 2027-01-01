@@ -1,0 +1,18 @@
+--- a/src/os/pidfd_linux.go
++++ b/src/os/pidfd_linux.go
+@@ -152,11 +152,11 @@
+ // execution environment in which the above system calls are restricted by
+ // seccomp or a similar technology.
+ func checkPidfd() error {
+-	// In Android version < 12, pidfd-related system calls are not allowed
+-	// by seccomp and trigger the SIGSYS signal. See issue #69065.
++	// Android 使用 seccomp 直接以 SIGSYS 杀死触发未放行系统调用的线程；
++	// 在部分 Android 10/MIUI 环境下即使忽略 SIGSYS 仍会被系统终止，
++	// 因此 Android 上直接禁用 pidfd 探测，回退到 PID 路径。
+ 	if runtime.GOOS == "android" {
+-		ignoreSIGSYS()
+-		defer restoreSIGSYS()
++		return errors.New("pidfd disabled on android")
+ 	}
+ 
+ 	// Get a pidfd of the current process (opening of "/proc/self" won't

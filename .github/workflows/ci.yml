@@ -1,0 +1,416 @@
+name: CI & Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify SHA-256 repository object format
+        run: |
+          git --version
+          test "$(git rev-parse --show-object-format)" = "sha256"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache-dependency-path: |
+            bilidl/go.sum
+            bilidl-gui/go.sum
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Check Go formatting
+        run: |
+          files="$(gofmt -l bilidl bilidl-gui)"
+          if [ -n "$files" ]; then
+            echo "Go files need gofmt:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Vet Go code
+        run: |
+          (cd bilidl && go vet ./...)
+          (cd bilidl/mobile && go vet ./...)
+          (cd bilidl-gui && go vet ./...)
+
+      - name: Test CLI
+        working-directory: bilidl
+        run: go test -count=1 ./...
+
+      - name: Test mobile binding
+        working-directory: bilidl/mobile
+        run: go test -short -count=1 ./...
+
+      - name: Test GUI
+        working-directory: bilidl-gui
+        run: go test -count=1 ./...
+
+      - name: Check frontend JavaScript
+        run: node --check bilidl-gui/web/app.js
+
+  build-cli:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            ext: .exe
+          - goos: linux
+            goarch: amd64
+            ext: ''
+          - goos: darwin
+            goarch: amd64
+            ext: ''
+          - goos: darwin
+            goarch: arm64
+            ext: ''
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache-dependency-path: bilidl/go.sum
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.10-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build CLI (${{ matrix.goos }}/${{ matrix.goarch }})
+        working-directory: bilidl
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p ../dist/cli
+          go build -trimpath -ldflags "-s -w -X main.version=${{ steps.version.outputs.value }}" \
+            -o "../dist/cli/bilidl-${GOOS}-${GOARCH}${{ matrix.ext }}" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/cli/*
+          if-no-files-found: error
+
+  build-gui:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache-dependency-path: bilidl-gui/go.sum
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.10-dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build GUI (windows/amd64)
+        working-directory: bilidl-gui
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p ../dist/gui
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=${{ steps.version.outputs.value }}" \
+            -o ../dist/gui/bilidl-gui-windows-amd64.exe .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-windows-amd64
+          path: dist/gui/*
+          if-no-files-found: error
+
+  build-android:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify SHA-256 repository object format
+        run: test "$(git rev-parse --show-object-format)" = "sha256"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache-dependency-path: |
+            bilidl/go.sum
+            bilidl/mobile/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK platform, build-tools and NDK
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
+          fi
+          test -x "$SDKMGR"
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "ndk;26.2.11394342"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/26.2.11394342" >> "$GITHUB_ENV"
+
+      - name: Cache full FFmpeg build
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/.native-build
+            android/app/src/main/jniLibs/arm64-v8a/libffmpeg.so
+            android/app/src/main/jniLibs/x86_64/libffmpeg.so
+          key: android-ffmpeg-${{ runner.os }}-${{ hashFiles('android/scripts/build-ffmpeg-android.sh') }}
+
+      - name: Build full FFmpeg (network + HTTPS for live recording)
+        env:
+          JOBS: 4
+        run: bash android/scripts/build-ffmpeg-android.sh
+
+      - name: Build Go mobile AAR
+        run: bash android/scripts/build-aar.sh
+
+      - name: Configure Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "Pull request build without signing secrets: using debug signing for build verification only."
+              exit 0
+            fi
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD in repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Missing secret ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          mkdir -p android/keystore
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/keystore/bili-dl-release.jks
+          chmod 600 android/keystore/bili-dl-release.jks
+          cat > android/keystore.properties <<EOF
+          storeFile=keystore/bili-dl-release.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS:-bilidl}
+          keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}
+          EOF
+          chmod 600 android/keystore.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run Android unit tests and build arm64 release APK
+        working-directory: android
+        run: gradle --no-daemon :app:testReleaseUnitTest :app:assembleRelease -PtargetAbi=arm64-v8a
+
+      - name: Collect arm64 APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/bilidl-android-arm64.apk
+
+      - name: Build x86_64 release APK
+        working-directory: android
+        run: gradle --no-daemon clean :app:assembleRelease -PtargetAbi=x86_64
+
+      - name: Collect x86_64 APK
+        run: cp android/app/build/outputs/apk/release/app-release.apk dist/bilidl-android-x86_64.apk
+
+      - name: Verify APK ABIs
+        run: |
+          set -euo pipefail
+          unzip -l dist/bilidl-android-arm64.apk | grep -q 'lib/arm64-v8a/libgojni.so'
+          unzip -l dist/bilidl-android-arm64.apk | grep -q 'lib/arm64-v8a/libffmpeg.so'
+          ! unzip -l dist/bilidl-android-arm64.apk | grep -q 'lib/x86_64/'
+          unzip -l dist/bilidl-android-x86_64.apk | grep -q 'lib/x86_64/libgojni.so'
+          unzip -l dist/bilidl-android-x86_64.apk | grep -q 'lib/x86_64/libffmpeg.so'
+          ! unzip -l dist/bilidl-android-x86_64.apk | grep -q 'lib/arm64-v8a/'
+
+      - name: Verify APK release signatures
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          APKSIGNER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          for APK in dist/bilidl-android-arm64.apk dist/bilidl-android-x86_64.apk; do
+            CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
+            echo "$APK"
+            echo "$CERTS"
+            echo "$CERTS" | grep -q "CN=NNNH-code" || {
+              echo "::error::$APK is not signed with the NNNH-code release certificate."
+              exit 1
+            }
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+  package:
+    needs: [build-cli, build-gui, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache-dependency-path: bilidl/go.sum
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Assemble release files
+        run: |
+          set -euo pipefail
+          mkdir -p release/guiwin
+          cp artifacts/bilidl-gui-windows-amd64.exe release/guiwin/bilidl-gui.exe
+          cp artifacts/bilidl-windows-amd64.exe release/guiwin/bilidl.exe
+          cp bilidl-gui/README.md release/guiwin/README-GUI.md
+          cp bilidl/README.md release/guiwin/README-CLI.md
+          cp README.md release/guiwin/README.md
+          cp LICENSE THIRD_PARTY_NOTICES.md release/guiwin/
+          mkdir -p release/guiwin/licenses && cp licenses/* release/guiwin/licenses/
+          chmod +x release/guiwin/bilidl-gui.exe release/guiwin/bilidl.exe
+          (cd release/guiwin && zip -q -r -X ../bilidl-gui-windows-amd64.zip .)
+
+          cp artifacts/bilidl-windows-amd64.exe release/bilidl-windows-amd64.exe
+          cp artifacts/bilidl-linux-amd64 release/bilidl-linux-amd64
+          cp artifacts/bilidl-darwin-amd64 release/bilidl-darwin-amd64
+          cp artifacts/bilidl-darwin-arm64 release/bilidl-darwin-arm64
+          cp artifacts/bilidl-gui-windows-amd64.exe release/bilidl-gui-windows-amd64.exe
+          cp artifacts/bilidl-android-arm64.apk release/bilidl-android-arm64.apk
+          cp artifacts/bilidl-android-x86_64.apk release/bilidl-android-x86_64.apk
+          cp LICENSE THIRD_PARTY_NOTICES.md release/
+          (cd licenses && zip -q -r ../release/bili-dl-licenses.zip .)
+
+          # GPLv3 corresponding source for the FFmpeg 6.1.2 binary bundled in the APK:
+          # FFmpeg 6.1.2 + statically linked OpenSSL 3.0.15 + build scripts and notices.
+          mkdir -p ffmpeg-src
+          curl -fsSL --retry 3 -o ffmpeg-6.1.2.tar.gz \
+            https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n6.1.2.tar.gz
+          echo "9cbefd67b7e4fffde3846699ec03324b7ef789a81c2e9b1059e93719b5b8d189  ffmpeg-6.1.2.tar.gz" | sha256sum -c -
+          tar -xzf ffmpeg-6.1.2.tar.gz -C ffmpeg-src
+          curl -fsSL --retry 3 -o openssl-3.0.15.tar.gz \
+            https://github.com/openssl/openssl/releases/download/openssl-3.0.15/openssl-3.0.15.tar.gz
+          echo "23c666d0edf20f14249b3d8f0368acaee9ab585b09e1de82107c66e1f3ec9533  openssl-3.0.15.tar.gz" | sha256sum -c -
+          tar -xzf openssl-3.0.15.tar.gz -C ffmpeg-src
+          mkdir -p ffmpeg-src/bili-dl-build
+          cp android/scripts/build-ffmpeg-android.sh android/ffmpeg/BUILD.md THIRD_PARTY_NOTICES.md LICENSE ffmpeg-src/bili-dl-build/
+          tar -C ffmpeg-src -cJf release/bili-dl-ffmpeg-6.1.2-source.tar.xz \
+            FFmpeg-n6.1.2 openssl-3.0.15 bili-dl-build
+          chmod +x release/bilidl-windows-amd64.exe release/bilidl-linux-amd64 \
+            release/bilidl-darwin-amd64 release/bilidl-darwin-arm64 release/bilidl-gui-windows-amd64.exe
+
+          (cd release && sha256sum \
+            bilidl-windows-amd64.exe \
+            bilidl-linux-amd64 \
+            bilidl-darwin-amd64 \
+            bilidl-darwin-arm64 \
+            bilidl-gui-windows-amd64.exe \
+            bilidl-gui-windows-amd64.zip \
+            bilidl-android-arm64.apk \
+            bilidl-android-x86_64.apk \
+            bili-dl-licenses.zip \
+            bili-dl-ffmpeg-6.1.2-source.tar.xz > SHA256SUMS.txt)
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          rm -rf release/guiwin
+          ls -lh release
+
+      - name: Sign update manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+            echo "::error::Missing UPDATE_SIGNING_KEY secret (base64 Ed25519 seed). Configure it in repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          PRERELEASE_FLAG=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            PRERELEASE_FLAG=(-prerelease)
+          fi
+          cd bilidl
+          go run ./cmd/sign-update-manifest \
+            -dir ../release \
+            -version "$VERSION" \
+            -tag "${GITHUB_REF_NAME}" \
+            -release-name "bili-dl ${GITHUB_REF_NAME}" \
+            "${PRERELEASE_FLAG[@]}"
+          ls -lh ../release/update-manifest.*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bili-dl-${{ github.sha }}
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bili-dl-${{ github.sha }}
+          path: release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -lh release
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "bili-dl $TAG" --generate-notes
+          gh release upload "$TAG" release/* --clobber
